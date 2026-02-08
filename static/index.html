@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI Photo Generator (Local)</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <h1>AI Photo Generator</h1>
+      <p class="subtitle">Local Flask + Diffusers demo interface</p>
+      <p id="system-note" class="system-note">Loading system info...</p>
+    </header>
+
+    <main class="layout">
+      <section class="panel">
+        <h2>Generate</h2>
+        <form id="generate-form" class="form-grid">
+          <label>
+            Model
+            <select id="model-select" name="model_id" required>
+              <option value="">Loading models...</option>
+            </select>
+          </label>
+
+          <label>
+            LoRA
+            <select id="lora-select" name="lora_id">
+              <option value="">No LoRA</option>
+            </select>
+          </label>
+
+          <label class="full">
+            Prompt
+            <textarea id="prompt-input" name="prompt" rows="4" placeholder="Describe a scene..." required></textarea>
+          </label>
+
+          <label class="full">
+            Negative Prompt (optional)
+            <textarea id="negative-prompt-input" name="negative_prompt" rows="3" placeholder="What to avoid in the image..."></textarea>
+          </label>
+
+          <label class="full">
+            Attachment (optional)
+            <input id="attachment-input" type="file" name="attachment" accept="image/*">
+          </label>
+
+          <label>
+            Width
+            <input type="number" name="width" id="width-input" value="512" min="128" max="2048" step="8" required>
+          </label>
+
+          <label>
+            Height
+            <input type="number" name="height" id="height-input" value="512" min="128" max="2048" step="8" required>
+          </label>
+
+          <label>
+            Steps
+            <input type="number" name="steps" id="steps-input" value="25" min="1" max="150" required>
+          </label>
+
+          <label>
+            Guidance
+            <input type="number" name="guidance" id="guidance-input" value="7.5" min="0" max="30" step="0.1" required>
+          </label>
+
+          <label>
+            Seed (optional)
+            <input type="number" name="seed" id="seed-input" min="0" step="1" placeholder="Random">
+          </label>
+
+          <label>
+            Num Images
+            <input type="number" name="num_images" id="num-images-input" value="1" min="1" max="8" required>
+          </label>
+
+          <label>
+            Strength (img2img)
+            <input type="number" name="strength" id="strength-input" value="0.75" min="0" max="1" step="0.01" disabled>
+          </label>
+
+          <div class="actions full">
+            <button id="generate-btn" type="submit">Generate</button>
+            <button id="reload-btn" type="button" class="secondary">Reload Models/LoRAs</button>
+          </div>
+        </form>
+
+        <div id="progress-wrapper" class="progress-wrapper" hidden>
+          <div class="progress-header">
+            <strong>Generation Progress</strong>
+            <span id="progress-percent">0%</span>
+          </div>
+          <progress id="progress-bar" max="100" value="0"></progress>
+          <p id="progress-message" class="progress-message">Queued...</p>
+        </div>
+
+        <div id="status" class="status info">Ready.</div>
+
+        <h3>Latest Generated Images</h3>
+        <div id="latest-gallery" class="gallery"></div>
+      </section>
+
+      <section class="panel">
+        <div class="history-title">
+          <h2>History</h2>
+          <button id="refresh-history-btn" type="button" class="secondary">Refresh</button>
+        </div>
+
+        <div id="history-list" class="history-list"></div>
+
+        <h3>Selected History Images</h3>
+        <div id="history-gallery" class="gallery"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

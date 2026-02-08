@@ -1,0 +1,6 @@
+outputs/
+models/
+loras/
+json/
+.venv/
+.DS_Store
