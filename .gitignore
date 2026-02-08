@@ -1,6 +1,6 @@
 outputs/
-models/
-loras/
+models/*.safetensors
+loras/*.safetensors
 json/
 .venv/
 .DS_Store
