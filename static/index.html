@@ -32,6 +32,18 @@
             </select>
           </label>
 
+          <label>
+            Scheduler
+            <select id="scheduler-select" name="scheduler" required>
+              <option value="Euler a">Euler a</option>
+              <option value="Euler">Euler</option>
+              <option value="DPM++ 2M Karras" selected>DPM++ 2M Karras</option>
+              <option value="DPM++ 3M SDE Exponential">DPM++ 3M SDE Exponential</option>
+              <option value="DDIM">DDIM</option>
+              <option value="UniPC">UniPC</option>
+            </select>
+          </label>
+
           <label class="full">
             Prompt
             <textarea id="prompt-input" name="prompt" rows="4" placeholder="Describe a scene..." required></textarea>
@@ -106,7 +118,24 @@
       <section class="panel">
         <div class="history-title">
           <h2>History</h2>
-          <button id="refresh-history-btn" type="button" class="secondary">Refresh</button>
+          <div class="history-actions">
+            <button
+              id="delete-all-history-btn"
+              type="button"
+              class="icon-button danger"
+              aria-label="Delete all"
+              title="Delete all"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3 6h18" />
+                <path d="M8 6V4h8v2" />
+                <path d="M10 11v6" />
+                <path d="M14 11v6" />
+                <path d="M6 6l1 14h10l1-14" />
+              </svg>
+            </button>
+            <button id="refresh-history-btn" type="button" class="secondary">Refresh</button>
+          </div>
         </div>
 
         <div id="history-list" class="history-list"></div>

@@ -1,11 +1,13 @@
 const form = document.getElementById("generate-form");
 const modelSelect = document.getElementById("model-select");
 const loraSelect = document.getElementById("lora-select");
+const schedulerSelect = document.getElementById("scheduler-select");
 const attachmentInput = document.getElementById("attachment-input");
 const strengthInput = document.getElementById("strength-input");
 const generateBtn = document.getElementById("generate-btn");
 const reloadBtn = document.getElementById("reload-btn");
 const refreshHistoryBtn = document.getElementById("refresh-history-btn");
+const deleteAllHistoryBtn = document.getElementById("delete-all-history-btn");
 const statusBox = document.getElementById("status");
 const latestGallery = document.getElementById("latest-gallery");
 const historyGallery = document.getElementById("history-gallery");
@@ -16,11 +18,14 @@ const progressBar = document.getElementById("progress-bar");
 const progressPercent = document.getElementById("progress-percent");
 const progressMessage = document.getElementById("progress-message");
 
+const SCHEDULER_DEFAULT = "DPM++ 2M Karras";
+
 const state = {
   models: [],
   loras: [],
   history: [],
   selectedHistoryId: null,
+  latestGenerationId: null,
   progressPollToken: 0,
 };
 
@@ -82,6 +87,73 @@ function buildDownloadUrl(outputUrl) {
   return `/api/download/${encodeURIComponent(parsed.generationId)}/${encodeURIComponent(parsed.filename)}`;
 }
 
+function iconSvg(iconName) {
+  if (iconName === "download") {
+    return `
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 3v10" />
+        <path d="M8 9l4 4 4-4" />
+        <path d="M4 19h16" />
+      </svg>
+    `;
+  }
+  if (iconName === "delete") {
+    return `
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 6h18" />
+        <path d="M8 6V4h8v2" />
+        <path d="M10 11v6" />
+        <path d="M14 11v6" />
+        <path d="M6 6l1 14h10l1-14" />
+      </svg>
+    `;
+  }
+  if (iconName === "deleteAll") {
+    return `
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 6h18" />
+        <path d="M8 6V4h8v2" />
+        <path d="M10 11v6" />
+        <path d="M14 11v6" />
+        <path d="M6 6l1 14h10l1-14" />
+      </svg>
+    `;
+  }
+  return "";
+}
+
+function createIconButton({
+  icon,
+  title,
+  ariaLabel,
+  href = null,
+  download = null,
+  danger = false,
+  onClick = null,
+}) {
+  const element = href ? document.createElement("a") : document.createElement("button");
+  if (!href) {
+    element.type = "button";
+  }
+  element.className = `icon-button${danger ? " danger" : ""}`;
+  element.title = title;
+  element.setAttribute("aria-label", ariaLabel);
+  element.innerHTML = iconSvg(icon);
+
+  if (href) {
+    element.href = href;
+    if (download) {
+      element.download = download;
+    }
+  }
+
+  if (onClick) {
+    element.addEventListener("click", onClick);
+  }
+
+  return element;
+}
+
 function populateModels(models) {
   modelSelect.innerHTML = "";
   if (!models.length) {
@@ -140,12 +212,14 @@ function renderGallery(container, outputUrls) {
 
     const downloadUrl = buildDownloadUrl(url);
     if (downloadUrl && parsed) {
-      const downloadLink = document.createElement("a");
-      downloadLink.className = "download-link";
-      downloadLink.href = downloadUrl;
-      downloadLink.download = parsed.filename;
-      downloadLink.textContent = "Download";
-      caption.appendChild(downloadLink);
+      const downloadButton = createIconButton({
+        icon: "download",
+        title: "Download",
+        ariaLabel: "Download",
+        href: downloadUrl,
+        download: parsed.filename,
+      });
+      caption.appendChild(downloadButton);
     }
 
     figure.appendChild(image);
@@ -172,12 +246,15 @@ function renderHistory(items) {
   }
 
   items.forEach((item) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "history-item";
+    const row = document.createElement("div");
+    row.className = "history-item";
     if (item.generation_id === state.selectedHistoryId) {
-      button.classList.add("active");
+      row.classList.add("active");
     }
+
+    const selectButton = document.createElement("button");
+    selectButton.type = "button";
+    selectButton.className = "history-select";
 
     const createdAt = item.created_at ? new Date(item.created_at).toLocaleString() : "-";
     const modelName = item.model?.name || "-";
@@ -188,15 +265,28 @@ function renderHistory(items) {
     const meta = document.createElement("span");
     meta.textContent = `${modelName} • ${outputCount} output • ${item.generation_id}`;
 
-    button.appendChild(title);
-    button.appendChild(meta);
-
-    button.addEventListener("click", () => {
+    selectButton.appendChild(title);
+    selectButton.appendChild(meta);
+    selectButton.addEventListener("click", () => {
       state.selectedHistoryId = item.generation_id;
       renderHistory(state.history);
     });
 
-    historyList.appendChild(button);
+    const deleteButton = createIconButton({
+      icon: "delete",
+      title: "Delete",
+      ariaLabel: "Delete",
+      danger: true,
+      onClick: async (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        await deleteHistoryItem(item.generation_id);
+      },
+    });
+
+    row.appendChild(selectButton);
+    row.appendChild(deleteButton);
+    historyList.appendChild(row);
   });
 
   const selected = items.find((item) => item.generation_id === state.selectedHistoryId) || items[0];
@@ -289,6 +379,48 @@ async function reloadResources() {
   await Promise.all([loadModels(), loadLoras()]);
 }
 
+async function deleteHistoryItem(generationId) {
+  try {
+    setStatus("Deleting history item...", "loading");
+    await fetchJson(`/api/history/${encodeURIComponent(generationId)}`, { method: "DELETE" });
+
+    if (state.selectedHistoryId === generationId) {
+      state.selectedHistoryId = null;
+    }
+    if (state.latestGenerationId === generationId) {
+      state.latestGenerationId = null;
+      renderGallery(latestGallery, []);
+    }
+
+    await loadHistory();
+    setStatus(`Deleted: ${generationId}`, "success");
+  } catch (error) {
+    setStatus(`Could not delete item: ${error.message}`, "error");
+  }
+}
+
+async function deleteAllHistory() {
+  const confirmed = confirm("Delete all history records and generated files? This cannot be undone.");
+  if (!confirmed) {
+    return;
+  }
+
+  try {
+    setStatus("Deleting all history and outputs...", "loading");
+    await fetchJson("/api/history", { method: "DELETE" });
+
+    state.selectedHistoryId = null;
+    state.latestGenerationId = null;
+    renderGallery(latestGallery, []);
+    renderGallery(historyGallery, []);
+    await loadHistory();
+
+    setStatus("All history records were deleted.", "success");
+  } catch (error) {
+    setStatus(`Could not delete all history: ${error.message}`, "error");
+  }
+}
+
 async function onGenerateSubmit(event) {
   event.preventDefault();
 
@@ -307,6 +439,11 @@ async function onGenerateSubmit(event) {
 
   if (!attachmentInput.files || attachmentInput.files.length === 0) {
     formData.delete("attachment");
+  }
+
+  const schedulerValue = formData.get("scheduler");
+  if (typeof schedulerValue !== "string" || !schedulerValue.trim()) {
+    formData.set("scheduler", SCHEDULER_DEFAULT);
   }
 
   generateBtn.disabled = true;
@@ -329,9 +466,9 @@ async function onGenerateSubmit(event) {
 
     setStatus(`Generation queued. ID: ${generationId}`, "loading");
     setProgressState(0, "Queued...");
-
     await pollProgressUntilFinished(generationId);
 
+    state.latestGenerationId = generationId;
     state.selectedHistoryId = generationId;
     await loadHistory();
 
@@ -355,6 +492,9 @@ async function init() {
   setStatus("Loading data...", "loading");
   updateStrengthAvailability();
   setProgressVisibility(false);
+  if (schedulerSelect && !schedulerSelect.value) {
+    schedulerSelect.value = SCHEDULER_DEFAULT;
+  }
 
   try {
     await loadSystem();
@@ -387,5 +527,7 @@ refreshHistoryBtn.addEventListener("click", async () => {
     setStatus(`Could not load history: ${error.message}`, "error");
   }
 });
+
+deleteAllHistoryBtn.addEventListener("click", deleteAllHistory);
 
 init();

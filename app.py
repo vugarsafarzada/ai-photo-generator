@@ -5,6 +5,7 @@ import json
 import os
 import random
 import re
+import shutil
 import tempfile
 import threading
 import traceback
@@ -31,14 +32,24 @@ try:
     from diffusers import (
         AutoPipelineForImage2Image,
         AutoPipelineForText2Image,
+        DDIMScheduler,
+        DPMSolverMultistepScheduler,
+        EulerAncestralDiscreteScheduler,
+        EulerDiscreteScheduler,
         StableDiffusionImg2ImgPipeline,
         StableDiffusionPipeline,
+        UniPCMultistepScheduler,
     )
 except Exception as exc:  # pragma: no cover - dependency/runtime specific
     AutoPipelineForImage2Image = None
     AutoPipelineForText2Image = None
+    DDIMScheduler = None
+    DPMSolverMultistepScheduler = None
+    EulerAncestralDiscreteScheduler = None
+    EulerDiscreteScheduler = None
     StableDiffusionImg2ImgPipeline = None
     StableDiffusionPipeline = None
+    UniPCMultistepScheduler = None
     DIFFUSERS_IMPORT_ERROR = str(exc)
 
 try:
@@ -59,6 +70,17 @@ MODEL_EXTENSIONS = {".safetensors", ".ckpt", ".pt", ".bin"}
 LORA_EXTENSIONS = {".safetensors", ".ckpt", ".pt", ".bin"}
 MAX_NUM_IMAGES = 8
 GENERATION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+UNEXPECTED_KWARG_PATTERN = re.compile(r"unexpected keyword argument ['\"]([^'\"]+)['\"]")
+
+SCHEDULER_OPTIONS: Tuple[str, ...] = (
+    "Euler a",
+    "Euler",
+    "DPM++ 2M Karras",
+    "DPM++ 3M SDE Exponential",
+    "DDIM",
+    "UniPC",
+)
+SCHEDULER_DEFAULT = "DPM++ 2M Karras"
 
 LANCZOS_RESAMPLE = Image.Resampling.LANCZOS if hasattr(Image, "Resampling") else Image.LANCZOS
 
@@ -146,6 +168,31 @@ def _append_history_item(item: Dict[str, Any]) -> None:
 
         payload["items"].insert(0, item)
         _atomic_write_json(HISTORY_FILE, payload)
+
+
+def _remove_history_item(generation_id: str) -> None:
+    with HISTORY_LOCK:
+        payload = {"items": []}
+        if HISTORY_FILE.exists():
+            try:
+                with HISTORY_FILE.open("r", encoding="utf-8") as handle:
+                    loaded = json.load(handle)
+                if isinstance(loaded, dict) and isinstance(loaded.get("items"), list):
+                    payload = loaded
+            except json.JSONDecodeError:
+                payload = {"items": []}
+
+        filtered_items = [
+            item
+            for item in payload.get("items", [])
+            if isinstance(item, dict) and item.get("generation_id") != generation_id
+        ]
+        _atomic_write_json(HISTORY_FILE, {"items": filtered_items})
+
+
+def _clear_history_items() -> None:
+    with HISTORY_LOCK:
+        _atomic_write_json(HISTORY_FILE, {"items": []})
 
 
 def _relative_path(path: Path) -> str:
@@ -252,6 +299,44 @@ def _is_safe_generation_id(generation_id: str) -> bool:
 
 def _progress_file_path(generation_id: str) -> Path:
     return PROGRESS_DIR / f"{generation_id}.json"
+
+
+def _history_item_file_path(generation_id: str) -> Path:
+    return JSON_DIR / "history" / f"{generation_id}.json"
+
+
+def _remove_path(path: Path) -> None:
+    if path.is_dir():
+        shutil.rmtree(path, ignore_errors=True)
+        return
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    except IsADirectoryError:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _remove_generation_artifacts(generation_id: str) -> None:
+    _remove_path(OUTPUTS_DIR / generation_id)
+    _remove_path(_progress_file_path(generation_id))
+    _remove_path(_history_item_file_path(generation_id))
+
+
+def _remove_all_generation_artifacts() -> None:
+    if OUTPUTS_DIR.exists():
+        for child in OUTPUTS_DIR.iterdir():
+            if child.is_dir():
+                shutil.rmtree(child, ignore_errors=True)
+
+    if PROGRESS_DIR.exists():
+        for child in PROGRESS_DIR.iterdir():
+            _remove_path(child)
+
+    history_dir = JSON_DIR / "history"
+    if history_dir.exists():
+        for child in history_dir.iterdir():
+            _remove_path(child)
 
 
 def _unknown_progress_payload(generation_id: str) -> Dict[str, Any]:
@@ -625,6 +710,88 @@ def _compute_generation_progress(completed_steps: int, total_steps: int) -> int:
     return max(10, min(95, progress))
 
 
+def _scheduler_from_config_with_fallback(
+    scheduler_cls: Any,
+    scheduler_name: str,
+    scheduler_config: Any,
+    **kwargs: Any,
+) -> Any:
+    effective_kwargs = dict(kwargs)
+    while True:
+        try:
+            return scheduler_cls.from_config(scheduler_config, **effective_kwargs)
+        except TypeError as exc:
+            match = UNEXPECTED_KWARG_PATTERN.search(str(exc))
+            if not match:
+                raise
+            unsupported_arg = match.group(1)
+            if unsupported_arg not in effective_kwargs:
+                raise
+            app.logger.warning(
+                "Scheduler `%s`: unsupported argument `%s` in this diffusers version; applying fallback.",
+                scheduler_name,
+                unsupported_arg,
+            )
+            effective_kwargs.pop(unsupported_arg, None)
+
+
+def _apply_scheduler(pipe: Any, scheduler_name: str) -> None:
+    scheduler_config = pipe.scheduler.config
+
+    if scheduler_name == "Euler a":
+        if EulerAncestralDiscreteScheduler is None:
+            raise RuntimeError("Euler Ancestral scheduler is unavailable in this diffusers build.")
+        pipe.scheduler = EulerAncestralDiscreteScheduler.from_config(scheduler_config)
+        return
+
+    if scheduler_name == "Euler":
+        if EulerDiscreteScheduler is None:
+            raise RuntimeError("Euler scheduler is unavailable in this diffusers build.")
+        pipe.scheduler = EulerDiscreteScheduler.from_config(scheduler_config)
+        return
+
+    if scheduler_name == "DDIM":
+        if DDIMScheduler is None:
+            raise RuntimeError("DDIM scheduler is unavailable in this diffusers build.")
+        pipe.scheduler = DDIMScheduler.from_config(scheduler_config)
+        return
+
+    if scheduler_name == "UniPC":
+        if UniPCMultistepScheduler is None:
+            raise RuntimeError("UniPC scheduler is unavailable in this diffusers build.")
+        pipe.scheduler = UniPCMultistepScheduler.from_config(scheduler_config)
+        return
+
+    if scheduler_name == "DPM++ 2M Karras":
+        if DPMSolverMultistepScheduler is None:
+            raise RuntimeError("DPM++ scheduler is unavailable in this diffusers build.")
+        pipe.scheduler = _scheduler_from_config_with_fallback(
+            DPMSolverMultistepScheduler,
+            scheduler_name,
+            scheduler_config,
+            algorithm_type="dpmsolver++",
+            solver_order=2,
+            use_karras_sigmas=True,
+        )
+        return
+
+    if scheduler_name == "DPM++ 3M SDE Exponential":
+        if DPMSolverMultistepScheduler is None:
+            raise RuntimeError("DPM++ scheduler is unavailable in this diffusers build.")
+        pipe.scheduler = _scheduler_from_config_with_fallback(
+            DPMSolverMultistepScheduler,
+            scheduler_name,
+            scheduler_config,
+            algorithm_type="sde-dpmsolver++",
+            solver_order=3,
+            use_exponential_sigmas=True,
+            use_karras_sigmas=False,
+        )
+        return
+
+    raise RuntimeError(f"Unsupported scheduler: {scheduler_name}")
+
+
 def _is_unexpected_kw_error(exc: TypeError, arg_name: str) -> bool:
     text = str(exc)
     return "unexpected keyword argument" in text and arg_name in text
@@ -707,6 +874,7 @@ def _run_generation_task(task: Dict[str, Any]) -> None:
     generation_dir = task["generation_dir"]
     model_item = task["model_item"]
     lora_item = task["lora_item"]
+    scheduler_name = task["scheduler"]
     prompt = task["prompt"]
     negative_prompt = task["negative_prompt"]
     width = task["width"]
@@ -737,6 +905,8 @@ def _run_generation_task(task: Dict[str, Any]) -> None:
         with GENERATION_LOCK:
             _write_progress_state(generation_id, "running", 5, "Loading model...")
             pipeline = _get_cached_pipeline(model_item, mode)
+            _write_progress_state(generation_id, "running", 7, f"Applying scheduler: {scheduler_name}...")
+            _apply_scheduler(pipeline, scheduler_name)
 
             if lora_item:
                 _write_progress_state(generation_id, "running", 10, "Applying LoRA...")
@@ -826,6 +996,7 @@ def _run_generation_task(task: Dict[str, Any]) -> None:
                 "seed": seed,
                 "num_images": num_images,
                 "strength": strength,
+                "scheduler": scheduler_name,
             },
             "input_image": input_image_url,
             "outputs": outputs,
@@ -860,6 +1031,7 @@ def api_system():
             "detail": reason,
             "peft_available": PEFT_AVAILABLE,
             "peft_detail": PEFT_IMPORT_ERROR if not PEFT_AVAILABLE else "ok",
+            "schedulers": list(SCHEDULER_OPTIONS),
         }
     )
 
@@ -877,6 +1049,25 @@ def api_loras():
 @app.get("/api/history")
 def api_history():
     return jsonify(_load_history())
+
+
+@app.delete("/api/history/<generation_id>")
+def api_delete_history_item(generation_id: str):
+    _ensure_directories()
+    if not _is_safe_generation_id(generation_id):
+        return _api_error("Invalid generation_id.", 400)
+
+    _remove_history_item(generation_id)
+    _remove_generation_artifacts(generation_id)
+    return jsonify({"ok": True, "deleted": generation_id})
+
+
+@app.delete("/api/history")
+def api_delete_all_history():
+    _ensure_directories()
+    _clear_history_items()
+    _remove_all_generation_artifacts()
+    return jsonify({"ok": True, "deleted_all": True})
 
 
 @app.get("/api/progress/<generation_id>")
@@ -902,6 +1093,12 @@ def api_generate():
         return _api_error("`prompt` is required.", 400)
 
     negative_prompt = (request.form.get("negative_prompt") or "").strip()
+    scheduler_name = (request.form.get("scheduler") or SCHEDULER_DEFAULT).strip() or SCHEDULER_DEFAULT
+    if scheduler_name not in SCHEDULER_OPTIONS:
+        return _api_error(
+            "`scheduler` is invalid. Allowed values: " + ", ".join(SCHEDULER_OPTIONS),
+            400,
+        )
 
     model_id = (request.form.get("model_id") or "").strip()
     if not model_id:
@@ -981,6 +1178,7 @@ def api_generate():
         "negative_prompt": negative_prompt,
         "model_item": model_item,
         "lora_item": lora_item,
+        "scheduler": scheduler_name,
         "width": width,
         "height": height,
         "steps": steps,
@@ -1006,6 +1204,7 @@ def api_generate():
                     "negative_prompt": negative_prompt,
                     "model_id": model_item["id"],
                     "lora_id": lora_item["id"] if lora_item else None,
+                    "scheduler": scheduler_name,
                     "width": width,
                     "height": height,
                     "seed": seed,
